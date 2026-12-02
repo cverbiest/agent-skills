@@ -11,10 +11,10 @@ Personal agent skills (Claude Code and other agents that read `SKILL.md`), insta
 ## Install
 
 ```bash
-npx skills add cverbiest/agent-skills                       # from GitHub, all skills
+npx skills add cverbiest/agent-skills                    # from GitHub, all skills
 npx skills add cverbiest/agent-skills --skill commit --skill trufflehog-scan
-npx skills add ~/personal/skills                    # from this local clone
-npx skills add ~/personal/skills -g -a claude-code  # global, Claude Code only
+npx skills add ~/personal/agent-skills                   # from this local clone
+npx skills add ~/personal/agent-skills -g -a claude-code # global, Claude Code only
 ```
 
 `commit` calls the scan script through `../trufflehog-scan/`, so install both into the same skills
