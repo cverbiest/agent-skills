@@ -1,4 +1,4 @@
-# skills
+# agent-skills
 
 Personal agent skills (Claude Code and other agents that read `SKILL.md`), installable with
 [`npx skills`](https://github.com/vercel-labs/skills).
@@ -11,8 +11,8 @@ Personal agent skills (Claude Code and other agents that read `SKILL.md`), insta
 ## Install
 
 ```bash
-npx skills add <owner>/skills                       # from GitHub, all skills
-npx skills add <owner>/skills --skill commit --skill trufflehog-scan
+npx skills add cverbiest/agent-skills                       # from GitHub, all skills
+npx skills add cverbiest/agent-skills --skill commit --skill trufflehog-scan
 npx skills add ~/personal/skills                    # from this local clone
 npx skills add ~/personal/skills -g -a claude-code  # global, Claude Code only
 ```
