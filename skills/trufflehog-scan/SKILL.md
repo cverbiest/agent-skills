@@ -17,7 +17,8 @@ python3 <skill-dir>/scripts/trufflehog-scan.py --repo ~/src/app # another repo
 python3 <skill-dir>/scripts/trufflehog-scan.py path/to/file dir/ # given files or directories, git or not
 ```
 
-- Default: staged, unstaged and untracked files, as they are in the working tree.
+- Default: staged, unstaged and untracked files, as they are in the working tree. Ignored files
+  (`.gitignore`) are not scanned.
 - `--staged`: exactly what the next commit contains (the index version of each file, even when the
   working tree differs). Use this right before a commit.
 - Paths: anything outside git, or a whole directory.
@@ -30,6 +31,10 @@ python3 <skill-dir>/scripts/trufflehog-scan.py path/to/file dir/ # given files o
   Do not edit or delete files on your own. A finding is "not verified": it may be a false positive,
   but let the user decide that.
 - **2**: report the error from stderr as-is. Do not retry another way.
+- **4**: no findings, but the `unreadable:` paths were **not scanned** (no read permission;
+  trufflehog would skip them silently). Do not call the result clean. List them and let the user
+  choose: git-ignore them, fix the permissions, or scan them as root
+  (`sudo trufflehog filesystem --no-verification <path>`, run by the user).
 - **3** (`not installed`) or an `update available` line: **offer** to install, and only after the
   user agrees run the script with `--install` (latest release into `~/bin`, sha256 checked), then
   scan again. The release check runs at most once a week; `--check` forces it.

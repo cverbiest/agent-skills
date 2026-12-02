@@ -28,6 +28,19 @@ git log --oneline -10
 Stage by explicit path (`git add -- <path>...`); use `git add -A` only when every change belongs to
 the commit. For a rename or delete, stage both sides (`git add -A -- <old> <new>`).
 
+`git add -A` (or `git add .`) aborts and stages **nothing** when the tree holds a file or directory
+the user cannot read (root-owned state, mode 600 certs). Then:
+
+- Find them: `git status --porcelain` prints `could not open directory` warnings; for files,
+  `git ls-files -z --others --exclude-standard | xargs -0 -I{} sh -c '[ -r "{}" ] || echo "{}"'`.
+- Runtime state, caches and private keys belong in `.gitignore`; propose that. Otherwise ask the
+  user (fix permissions, or leave them out of the commit).
+- Stage the readable files explicitly:
+  `git ls-files -z --others --exclude-standard | git add --pathspec-from-file=- --pathspec-file-nul`
+  plus `git add -u` for changes to tracked files.
+- Files in root-owned directories cannot be deleted or renamed by the user: give the user the
+  `sudo rm`/`sudo mv` command and stage the result afterwards; do not run sudo yourself.
+
 ## 3. Scan the staged content
 
 ```bash
@@ -36,11 +49,13 @@ python3 <skill-dir>/../trufflehog-scan/scripts/trufflehog-scan.py --staged
 
 Handle the exit code as the trufflehog-scan skill describes:
 
-- **0**: go on.
+- **0**: go on, unless it printed `no staged files`: then nothing is staged; check step 2.
 - **1**: do **not** commit. List the `finding:` lines (masked) and advise how to remove the secret.
   The files stay staged; do not edit, unstage or delete anything on your own. Commit only after the
   user fixed it (scan again) or explicitly says a finding is a false positive.
 - **2**: report the error and stop.
+- **4** cannot happen with `--staged` (the scan reads the index, not the files). If you scanned
+  without `--staged`, rerun with it.
 - **3** (not installed): offer to install (`--install`); after the user agrees, install and scan
   again. If they decline, do not commit unless they explicitly say to commit without a scan.
 

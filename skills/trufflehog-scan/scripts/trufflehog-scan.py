@@ -19,7 +19,10 @@ Options:
               secrets to those services; off by default)
 Output (stdout): "trufflehog: ..." status lines, then one "finding: path:line detector (state) masked"
 line per finding.
-Exit codes: 0 clean (or nothing to scan), 1 findings, 2 error, 3 trufflehog not installed (nothing scanned).
+Files and directories the current user cannot read are not scanned (trufflehog skips them
+silently); they are listed as "unreadable: path" lines.
+Exit codes: 0 clean (or nothing to scan), 1 findings, 2 error, 3 trufflehog not installed (nothing
+scanned), 4 no findings but some files or directories were unreadable (not clean).
 """
 import argparse
 import hashlib
@@ -145,12 +148,14 @@ def version_status(exe, force):
 
 # --- what to scan -----------------------------------------------------------------------------
 
-def git(repo, *args, binary=False):
+def git(repo, *args, binary=False, warnings=None):
     proc = subprocess.run(["git", "--literal-pathspecs", "-C", str(repo), *args], capture_output=True,
                           **({} if binary else {"text": True, "encoding": "utf-8", "errors": "replace"}))
     if proc.returncode:
         err = proc.stderr if not binary else proc.stderr.decode("utf-8", "replace")
         raise RuntimeError(f"git {args[0]} failed: {err.strip()}")
+    if warnings is not None and not binary:
+        warnings.extend(line for line in proc.stderr.splitlines() if line.strip())
     return proc.stdout
 
 
@@ -158,9 +163,18 @@ def repo_root(start):
     return Path(git(start, "rev-parse", "--show-toplevel").strip())
 
 
-def uncommitted_files(root):
-    """Staged, unstaged and untracked paths that exist in the working tree."""
-    files, entries = [], iter(git(root, "status", "--porcelain", "-z", "--untracked-files=all").split("\0"))
+def uncommitted_files(root, unreadable):
+    """Staged, unstaged and untracked paths that exist in the working tree.
+
+    Directories git could not open (their untracked files are unknown) go to unreadable.
+    """
+    warnings = []
+    out = git(root, "status", "--porcelain", "-z", "--untracked-files=all", warnings=warnings)
+    for w in warnings:
+        m = re.search(r"could not open directory '(.+?)/?'", w)
+        if m:
+            unreadable.append(m.group(1) + "/")
+    files, entries = [], iter(out.split("\0"))
     for entry in entries:
         if not entry:
             continue
@@ -176,6 +190,32 @@ def staged_files(root):
     """Paths added, copied, modified or renamed in the index (deletions have nothing to scan)."""
     out = git(root, "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMRT", "--no-renames")
     return [p for p in out.split("\0") if p]
+
+
+def readable(paths, base, unreadable):
+    """Return the readable paths; unreadable files and directories (also inside the given
+    directories) are added to unreadable, relative to base where possible."""
+    def rel(p):
+        try:
+            return Path(p).resolve().relative_to(base.resolve()).as_posix()
+        except ValueError:
+            return str(p)
+    ok = []
+    for p in paths:
+        p = Path(p)
+        if p.is_dir():
+            if not os.access(p, os.R_OK | os.X_OK):
+                unreadable.append(rel(p) + "/")
+                continue
+            for d, dirs, names in os.walk(p, onerror=lambda e: unreadable.append(rel(e.filename) + "/")):
+                unreadable.extend(rel(Path(d) / n) for n in names
+                                  if not os.access(Path(d) / n, os.R_OK) and not (Path(d) / n).is_symlink())
+            ok.append(p)
+        elif os.access(p, os.R_OK):
+            ok.append(p)
+        else:
+            unreadable.append(rel(p))
+    return ok
 
 
 def export_staged(root, files, dest):
@@ -223,6 +263,14 @@ def report(findings, base, verify):
         print(f"finding: {path}:{meta.get('line', '?')} {f.get('DetectorName', '?')} ({state}) {f.get('Redacted') or mask(f.get('Raw'))}")
 
 
+def finish(findings, unreadable):
+    for u in sorted(set(unreadable)):
+        print(f"unreadable: {u} (not scanned)")
+    if findings:
+        return 1
+    return 4 if unreadable else 0
+
+
 def main():
     sys.stdout.reconfigure(errors="replace")  # Windows console code pages cannot print every finding
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -246,16 +294,20 @@ def main():
             missing = [p for p in args.paths if not Path(p).exists()]
             if missing:
                 raise RuntimeError(f"not found: {', '.join(missing)}")
-            findings = scan(exe, args.paths, args.verify)
-            print(f"trufflehog: scanned {len(args.paths)} path(s): {len(findings)} finding(s)")
+            unreadable = []
+            paths = readable(args.paths, Path.cwd(), unreadable)
+            findings = scan(exe, paths, args.verify) if paths else []
+            print(f"trufflehog: scanned {len(paths)} path(s): {len(findings)} finding(s)"
+                  + (f", {len(set(unreadable))} unreadable" if unreadable else ""))
             report(findings, Path.cwd(), args.verify)
-            return 1 if findings else 0
+            return finish(findings, unreadable)
         root = repo_root(Path(args.repo))
         what = "staged" if args.staged else "uncommitted"
-        files = staged_files(root) if args.staged else uncommitted_files(root)
+        unreadable = []
+        files = staged_files(root) if args.staged else uncommitted_files(root, unreadable)
         if not files:
             print(f"trufflehog: no {what} files in {root}")
-            return 0
+            return finish([], unreadable)
         if args.staged:
             with tempfile.TemporaryDirectory(prefix="trufflehog-scan-") as tmp:
                 export_staged(root, files, Path(tmp))
@@ -264,10 +316,12 @@ def main():
                 print(f"trufflehog: scanned {len(files)} {what} file(s) in {root}: {len(findings)} finding(s)")
                 report(findings, report_base, args.verify)
         else:
-            findings = scan(exe, [root / f for f in files], args.verify)
-            print(f"trufflehog: scanned {len(files)} {what} file(s) in {root}: {len(findings)} finding(s)")
+            paths = readable([root / f for f in files], root, unreadable)
+            findings = scan(exe, paths, args.verify) if paths else []
+            print(f"trufflehog: scanned {len(paths)} {what} file(s) in {root}: {len(findings)} finding(s)"
+                  + (f", {len(set(unreadable))} unreadable" if unreadable else ""))
             report(findings, root, args.verify)
-        return 1 if findings else 0
+        return finish(findings, unreadable)
     except Exception as e:
         print(f"trufflehog-scan: {e}", file=sys.stderr)
         return 2
